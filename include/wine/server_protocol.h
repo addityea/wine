@@ -2167,10 +2167,11 @@ struct create_mapping_request
     unsigned int access;
     unsigned int flags;
     unsigned int file_access;
+    unsigned int protect;
     mem_size_t   size;
     obj_handle_t file_handle;
     /* VARARG(objattr,object_attributes); */
-    char __pad_36[4];
+    char __pad_44[4];
 };
 struct create_mapping_reply
 {
@@ -2210,6 +2211,7 @@ struct get_mapping_info_reply
     struct reply_header __header;
     mem_size_t   size;
     unsigned int flags;
+    unsigned int protect;
     obj_handle_t shared_file;
     data_size_t  name_len;
     data_size_t  total;
@@ -7094,6 +7096,6 @@ union generic_reply
     struct d3dkmt_mutex_release_reply d3dkmt_mutex_release_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 930
+#define SERVER_PROTOCOL_VERSION 931
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */

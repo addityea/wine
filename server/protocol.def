@@ -1824,6 +1824,7 @@ enum server_fd_type
     unsigned int access;        /* wanted access rights */
     unsigned int flags;         /* SEC_* flags */
     unsigned int file_access;   /* file access rights */
+    unsigned int protect;       /* initial page protection */
     mem_size_t   size;          /* mapping size */
     obj_handle_t file_handle;   /* file handle */
     VARARG(objattr,object_attributes); /* object attributes */
@@ -1850,6 +1851,7 @@ enum server_fd_type
 @REPLY
     mem_size_t   size;          /* mapping size */
     unsigned int flags;         /* SEC_* flags */
+    unsigned int protect;       /* initial page protection */
     obj_handle_t shared_file;   /* shared mapping file handle */
     data_size_t  name_len;      /* length of file name  */
     data_size_t  total;         /* total required buffer size in bytes */

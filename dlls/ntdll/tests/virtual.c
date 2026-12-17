@@ -1750,6 +1750,86 @@ static void test_NtMapViewOfSection(void)
 
     TerminateProcess(process, 0);
     CloseHandle(process);
+
+    /* test oversized view with MEM_RESERVE */
+    file = CreateFileA(testfile, GENERIC_READ|GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0);
+    ok(file != INVALID_HANDLE_VALUE, "CreateFile failed\n");
+    SetFilePointer(file, 0x3000, NULL, FILE_BEGIN);
+    SetEndOfFile(file);
+
+    mapping = CreateFileMappingA(file, NULL, PAGE_READWRITE, 0, 0, NULL);
+    ok(mapping != 0, "CreateFileMapping failed\n");
+
+    /* MEM_RESERVE on a read-only section should fail */
+    {
+        HANDLE ro_mapping = CreateFileMappingA(file, NULL, PAGE_READONLY, 0, 0, NULL);
+        ok(ro_mapping != 0, "CreateFileMapping failed\n");
+        ptr = NULL;
+        size = 0x3000;
+        offset.QuadPart = 0;
+        status = NtMapViewOfSection(ro_mapping, NtCurrentProcess(), &ptr, 0, 0, &offset,
+                                    &size, 1, MEM_RESERVE, PAGE_READONLY);
+        ok(status == STATUS_ACCESS_DENIED,
+           "expected STATUS_ACCESS_DENIED for MEM_RESERVE on read-only section, got %08lx\n", status);
+        NtClose(ro_mapping);
+    }
+
+    /* commit_size > view_size should fail without MEM_RESERVE */
+    ptr = NULL;
+    size = 0x1000;
+    offset.QuadPart = 0;
+    status = NtMapViewOfSection(mapping, NtCurrentProcess(), &ptr, 0, 0x2000, &offset,
+                                &size, 1, 0, PAGE_READWRITE);
+    ok(status == STATUS_INVALID_PARAMETER, "expected STATUS_INVALID_PARAMETER, got %08lx\n", status);
+
+    /* commit_size > view_size should succeed with MEM_RESERVE */
+    ptr = NULL;
+    size = 0x1000;
+    offset.QuadPart = 0;
+    status = NtMapViewOfSection(mapping, NtCurrentProcess(), &ptr, 0, 0x2000, &offset,
+                                &size, 1, MEM_RESERVE, PAGE_READWRITE);
+    ok(status == STATUS_SUCCESS, "NtMapViewOfSection with MEM_RESERVE returned %08lx\n", status);
+    if (status == STATUS_SUCCESS)
+        NtUnmapViewOfSection(NtCurrentProcess(), ptr);
+
+    /* without MEM_RESERVE, oversized views should fail */
+    ptr = NULL;
+    size = 0x10000;
+    offset.QuadPart = 0;
+    status = NtMapViewOfSection(mapping, NtCurrentProcess(), &ptr, 0, 0, &offset,
+                                &size, 1, 0, PAGE_READWRITE);
+    ok(status == STATUS_INVALID_VIEW_SIZE, "expected STATUS_INVALID_VIEW_SIZE, got %08lx\n", status);
+
+    /* with MEM_RESERVE, oversized views should succeed */
+    ptr = NULL;
+    size = 0x10000;
+    offset.QuadPart = 0;
+    status = NtMapViewOfSection(mapping, NtCurrentProcess(), &ptr, 0, 0, &offset,
+                                &size, 1, MEM_RESERVE, PAGE_READWRITE);
+    ok(status == STATUS_SUCCESS, "NtMapViewOfSection with MEM_RESERVE returned %08lx\n", status);
+    if (status == STATUS_SUCCESS)
+    {
+        MEMORY_BASIC_INFORMATION info;
+
+        /* file-backed pages should be committed */
+        result = VirtualQuery(ptr, &info, sizeof(info));
+        ok(result == sizeof(info), "VirtualQuery failed\n");
+        ok(info.State == MEM_COMMIT, "expected MEM_COMMIT, got %#lx\n", info.State);
+        ok(info.RegionSize == 0x3000, "expected 0x3000, got %#Ix\n", info.RegionSize);
+        ok(info.Type == MEM_MAPPED, "expected MEM_MAPPED, got %#lx\n", info.Type);
+
+        /* excess pages should be reserved */
+        result = VirtualQuery((char *)ptr + 0x3000, &info, sizeof(info));
+        ok(result == sizeof(info), "VirtualQuery failed\n");
+        ok(info.State == MEM_RESERVE, "expected MEM_RESERVE, got %#lx\n", info.State);
+        ok(info.RegionSize == 0xd000, "expected 0xd000, got %#Ix\n", info.RegionSize);
+
+        NtUnmapViewOfSection(NtCurrentProcess(), ptr);
+    }
+
+    NtClose(mapping);
+    CloseHandle(file);
+    DeleteFileA(testfile);
 }
 
 static void test_NtMapViewOfSectionEx(void)

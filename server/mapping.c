@@ -163,6 +163,7 @@ struct mapping
     struct object        obj;        /* object header */
     mem_size_t           size;       /* mapping size */
     unsigned int         flags;      /* SEC_* flags */
+    unsigned int         protect;    /* initial page protection */
     struct fd           *fd;         /* fd for mapped file */
     struct pe_image_info image;      /* image info (for PE image mapping) */
     struct ranges       *committed;  /* list of committed ranges in this mapping */
@@ -1072,7 +1073,8 @@ static unsigned int get_mapping_flags( obj_handle_t handle, unsigned int flags )
 
 static struct mapping *create_mapping( struct object *root, const struct unicode_str *name,
                                        unsigned int attr, mem_size_t size, unsigned int flags,
-                                       obj_handle_t handle, unsigned int file_access,
+                                       unsigned int protect, obj_handle_t handle,
+                                       unsigned int file_access,
                                        const struct security_descriptor *sd )
 {
     struct mapping *mapping;
@@ -1087,6 +1089,7 @@ static struct mapping *create_mapping( struct object *root, const struct unicode
         return mapping;  /* Nothing else to do */
 
     mapping->size        = size;
+    mapping->protect     = protect;
     mapping->fd          = NULL;
     mapping->shared      = NULL;
     mapping->committed   = NULL;
@@ -1378,7 +1381,7 @@ struct mapping *create_session_mapping( struct object *root, const struct unicod
     size_t size = max( sizeof(*shared_session) + sizeof(object_shm_t) * 512, 0x10000 );
 
     size = round_size( size, host_page_mask );
-    return create_mapping( root, name, attr, size, SEC_COMMIT, 0, access, sd );
+    return create_mapping( root, name, attr, size, SEC_COMMIT, PAGE_READWRITE, 0, access, sd );
 }
 
 void set_session_mapping( struct mapping *mapping )
@@ -1531,7 +1534,8 @@ struct object *create_user_data_mapping( struct object *root, const struct unico
     struct mapping *mapping;
 
     if (!(mapping = create_mapping( root, name, attr, sizeof(KUSER_SHARED_DATA),
-                                    SEC_COMMIT, 0, FILE_READ_DATA | FILE_WRITE_DATA, sd ))) return NULL;
+                                    SEC_COMMIT, PAGE_READWRITE, 0,
+                                    FILE_READ_DATA | FILE_WRITE_DATA, sd ))) return NULL;
     ptr = mmap( NULL, mapping->size, PROT_WRITE, MAP_SHARED, get_unix_fd( mapping->fd ), 0 );
     if (ptr != MAP_FAILED) user_shared_data = ptr;
     return &mapping->obj;
@@ -1549,7 +1553,7 @@ DECL_HANDLER(create_mapping)
     if (!objattr) return;
 
     if ((mapping = create_mapping( root, &name, objattr->attributes, req->size, req->flags,
-                                   req->file_handle, req->file_access, sd )))
+                                   req->protect, req->file_handle, req->file_access, sd )))
     {
         if (get_error() == STATUS_OBJECT_NAME_EXISTS)
             reply->handle = alloc_handle( current->process, &mapping->obj, req->access, objattr->attributes );
@@ -1580,6 +1584,7 @@ DECL_HANDLER(get_mapping_info)
 
     reply->size    = mapping->size;
     reply->flags   = mapping->flags;
+    reply->protect = mapping->protect;
 
     if (mapping->flags & SEC_IMAGE)
     {
@@ -1648,8 +1653,7 @@ DECL_HANDLER(map_view)
 
     if ((mapping->flags & SEC_IMAGE) ||
         req->start >= mapping->size ||
-        req->start + req->size < req->start ||
-        req->start + req->size > round_size( mapping->size, page_mask ))
+        req->start + req->size < req->start)
     {
         set_error( STATUS_INVALID_PARAMETER );
         goto done;

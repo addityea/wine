@@ -3062,6 +3062,7 @@ NTSTATUS WINAPI NtCreateSection( HANDLE *handle, ACCESS_MASK access, const OBJEC
         req->flags       = sec_flags;
         req->file_handle = wine_server_obj_handle( file );
         req->file_access = file_access;
+        req->protect     = protect;
         req->size        = size ? size->QuadPart : 0;
         wine_server_add_data( req, objattr, len );
         ret = wine_server_call( req );

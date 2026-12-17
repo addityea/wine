@@ -3502,9 +3502,9 @@ done:
  *             get_mapping_info
  */
 static unsigned int get_mapping_info( HANDLE handle, ACCESS_MASK access, unsigned int *sec_flags,
-                                      mem_size_t *full_size, HANDLE *shared_file,
-                                      struct pe_image_info **info, UNICODE_STRING *nt_name,
-                                      ANSI_STRING *exp_name )
+                                      unsigned int *sec_protect, mem_size_t *full_size,
+                                      HANDLE *shared_file, struct pe_image_info **info,
+                                      UNICODE_STRING *nt_name, ANSI_STRING *exp_name )
 {
     struct pe_image_info *image_info;
     SIZE_T namelen, total, size = 1024;
@@ -3521,6 +3521,7 @@ static unsigned int get_mapping_info( HANDLE handle, ACCESS_MASK access, unsigne
             wine_server_set_reply( req, image_info, size );
             status = wine_server_call( req );
             *sec_flags   = reply->flags;
+            *sec_protect = reply->protect;
             *full_size   = reply->size;
             namelen      = reply->name_len;
             total        = reply->total;
@@ -3715,7 +3716,7 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
     ANSI_STRING exp_name;
     void *base;
     int unix_handle = -1, needs_close;
-    unsigned int vprot, sec_flags;
+    unsigned int vprot, sec_flags, sec_protect;
     struct file_view *view;
     HANDLE shared_file;
     LARGE_INTEGER offset;
@@ -3743,7 +3744,7 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
         return STATUS_INVALID_PAGE_PROTECTION;
     }
 
-    res = get_mapping_info( handle, access, &sec_flags, &full_size, &shared_file,
+    res = get_mapping_info( handle, access, &sec_flags, &sec_protect, &full_size, &shared_file,
                             &image_info, &nt_name, &exp_name );
     if (res) return res;
 
@@ -3776,7 +3777,8 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
     if (*size_ptr)
     {
         size = *size_ptr;
-        if (size > full_size - offset.QuadPart) return STATUS_INVALID_VIEW_SIZE;
+        if (size > full_size - offset.QuadPart && !(alloc_type & MEM_RESERVE))
+            return STATUS_INVALID_VIEW_SIZE;
     }
     else
     {
@@ -3790,6 +3792,10 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
     }
     if (!(size = ROUND_SIZE( 0, size, page_mask ))) return STATUS_INVALID_PARAMETER;  /* wrap-around */
 
+    if (commit_size > size && !(alloc_type & MEM_RESERVE)) return STATUS_INVALID_PARAMETER;
+    if ((alloc_type & MEM_RESERVE) && !(sec_protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)))
+        return STATUS_ACCESS_DENIED;
+
     get_vprot_flags( protect, &vprot, FALSE );
     vprot |= sec_flags;
     if (!(sec_flags & SEC_RESERVE)) vprot |= VPROT_COMMITTED;
@@ -3802,12 +3808,20 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
     if (res) goto done;
 
     TRACE( "handle=%p size=%lx offset=%s\n", handle, size, wine_dbgstr_longlong(offset.QuadPart) );
-    res = map_file_into_view( view, unix_handle, 0, size, offset.QuadPart, vprot, needs_close );
+    {
+        size_t map_size = size;
+        if (size > full_size - offset.QuadPart)
+            map_size = ROUND_SIZE( 0, full_size - offset.QuadPart, page_mask );
+        res = map_file_into_view( view, unix_handle, 0, map_size, offset.QuadPart, vprot, needs_close );
+        if (res == STATUS_SUCCESS)
+        {
+            mprotect_range( view->base, map_size, VPROT_COMMITTED, 0 );
+            if (map_size < size)
+                set_page_vprot_bits( (char *)view->base + map_size, size - map_size, 0, VPROT_COMMITTED );
+        }
+    }
     if (res == STATUS_SUCCESS)
     {
-        /* file mappings must always be accessible */
-        mprotect_range( view->base, view->size, VPROT_COMMITTED, 0 );
-
         SERVER_START_REQ( map_view )
         {
             req->mapping = wine_server_obj_handle( handle );
@@ -4016,14 +4030,14 @@ NTSTATUS virtual_map_builtin_module( HANDLE mapping, void **module, SIZE_T *size
                                      ULONG_PTR limit_high, WORD machine, BOOL prefer_native, off_t offset )
 {
     mem_size_t full_size;
-    unsigned int sec_flags;
+    unsigned int sec_flags, sec_protect;
     HANDLE shared_file;
     struct pe_image_info *image_info = NULL;
     NTSTATUS status;
     UNICODE_STRING nt_name;
     ANSI_STRING exp_name;
 
-    if ((status = get_mapping_info( mapping, SECTION_MAP_READ, &sec_flags, &full_size, &shared_file,
+    if ((status = get_mapping_info( mapping, SECTION_MAP_READ, &sec_flags, &sec_protect, &full_size, &shared_file,
                                     &image_info, &nt_name, &exp_name )))
         return status;
 
@@ -4064,13 +4078,13 @@ NTSTATUS virtual_map_module( HANDLE mapping, void **module, SIZE_T *size, SECTIO
 {
     unsigned int status;
     mem_size_t full_size;
-    unsigned int sec_flags;
+    unsigned int sec_flags, sec_protect;
     HANDLE shared_file;
     struct pe_image_info *image_info = NULL;
     UNICODE_STRING nt_name;
     ANSI_STRING exp_name;
 
-    if ((status = get_mapping_info( mapping, SECTION_MAP_READ, &sec_flags, &full_size, &shared_file,
+    if ((status = get_mapping_info( mapping, SECTION_MAP_READ, &sec_flags, &sec_protect, &full_size, &shared_file,
                                     &image_info, &nt_name, &exp_name )))
         return status;
 
